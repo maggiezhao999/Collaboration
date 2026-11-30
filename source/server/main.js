@@ -1,48 +1,92 @@
-// import the base node js server
+
 import { createServer } from "http";
+import { WebSocketServer, WebSocket } from "ws";
 
-// Import web socket server constructor
-import { WebSocketServer } from "ws";
+const server = createServer();
+const port = process.env.PORT ?? 3000;
 
-// Create our HTTP server
-let server = createServer();
+const wsServer = new WebSocketServer({ server });
+const clients = new Map();
 
-// Set up a port variable
-let port = process.env.PORT ?? 3000;
+function sendTo(socket, data) {
+  if (socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify(data));
+  }
+}
 
-// Set up websocket server
-let wsServer = new WebSocketServer({ server });
+function broadcastUserCount() {
+  for (const client of clients.keys()) {
+    sendTo(client, {
+      type: "users",
+      count: clients.size
+    });
+  }
+}
 
-// Listen for connections from clients
-wsServer.addListener("connection", (socket) => {
-  // If a connection was received
-  console.log("Received connection");
+wsServer.on("connection", (socket) => {
+  if (clients.size >= 2) {
+    socket.close(1008, "Room is full");
+    return;
+  }
 
-  // As a test, we can send a message to the client
-  // We're sending this as JSON, but it can be other
-  // types of data
-  socket.send(JSON.stringify("Hello from the server!"));
+  for (const [otherClient, text] of clients) {
+    sendTo(socket, {
+      type: "typing",
+      text: text
+    });
+  }
 
-  // Set up an event listener for receiving messages
-  socket.addListener("message", (rawData) => {
+  clients.set(socket, "");
+
+  console.log("Client connected");
+  console.log("Connected clients:", clients.size);
+
+  broadcastUserCount();
+
+  socket.on("message", (rawData) => {
     try {
-      // If your message is JSON, then parse it
-      let data = JSON.parse(rawData);
+      const data = JSON.parse(rawData.toString());
 
-      console.log("Received message:");
-      console.log(data);
+      if (
+        data.type !== "typing" ||
+        typeof data.text !== "string"
+      ) {
+        return;
+      }
+
+      const text = data.text.slice(0, 5000);
+
+      clients.set(socket, text);
+
+      for (const client of clients.keys()) {
+        if (client !== socket) {
+          sendTo(client, {
+            type: "typing",
+            text: text
+          });
+        }
+      }
     } catch (error) {
-      console.log(error);
-      return;
+      console.error(error);
     }
   });
 
-  // Set up an event listener for determining if a client disconnected
-  socket.addListener("close", () => {
-    // Handle disconnect if necessary
+  socket.on("close", () => {
+    clients.delete(socket);
+
     console.log("Client disconnected");
+    console.log("Connected clients:", clients.size);
+
+    for (const client of clients.keys()) {
+      sendTo(client, {
+        type: "peer-left"
+      });
+    }
+
+    broadcastUserCount();
   });
 });
 
-// Start the server listening for requests at the port
-server.listen(port);
+server.listen(port, () => {
+  console.log(`Server running on port ${port}`);
+});
